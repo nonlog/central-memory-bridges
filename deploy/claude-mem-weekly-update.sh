@@ -150,20 +150,7 @@ if [[ "$CURRENT" != "$LATEST" ]]; then
 fi
 
 if [[ "$CURRENT" == "$LATEST" ]]; then
-  # Also repair a missing UI overlay when the official version has not changed.
-  # Do not restart the Worker or touch the database on an up-to-date run.
-  BRANDING_PATCHER=/root/apps/central-memory-bridges/deploy/apply-claude-mem-viewer-branding.mjs
-  if [[ -f "$BRANDING_PATCHER" ]]; then
-    if node "$BRANDING_PATCHER" --root "$PLUGIN" --check >/dev/null 2>&1; then
-      log "Already current; Viewer and My Work icon overlays verified"
-    elif node "$BRANDING_PATCHER" --root "$PLUGIN" && node "$BRANDING_PATCHER" --root "$PLUGIN" --check; then
-      log "Already current; repaired and verified Viewer/My Work icon overlays without restart"
-    else
-      log "WARNING: Viewer/My Work icon overlay requires manual compatibility review"
-    fi
-  else
-    log "WARNING: branding patcher is missing from the bridge deployment"
-  fi
+  log "Already current at $CURRENT"
   exit 0
 fi
 
@@ -233,69 +220,7 @@ for hermes_candidate in "$PLUGIN/hermes/claude-mem/plugin.yaml" "$PLUGIN/plugin/
   fi
 done
 
-# Source attribution is a data-integrity requirement. If a new upstream
-# bundle invalidates the patch contract, fail the update so the ERR trap
-# restores the previous Worker and its intact platform identifiers.
-python3 /root/apps/central-memory-bridges/deploy/reapply-claude-mem-platform-ui.py
-log "Reapplied and verified local platform identity Worker/Viewer overlay"
-
-# Reapply the icon/name branding layer after the identity/source patch. This is
-# intentionally non-blocking so an upstream UI change cannot break the official
-# claude-mem update/rollback path.
-CODEX_ICON_SRC=/srv/appdata/claude-mem/ui-overlays/codex-app-ga-logo.png
-OPENCLAW_ICON_SRC=/srv/appdata/claude-mem/ui-overlays/openclaw-favicon.svg
-HERMES_ICON_SRC=/srv/appdata/claude-mem/ui-overlays/hermes-favicon-32.png
-CLAUDE_ICON_SRC=/srv/appdata/claude-mem/ui-overlays/claude-favicon.ico
-OMP_ICON_SRC=/srv/appdata/claude-mem/ui-overlays/omp-favicon.svg
-if [[ -f "$CODEX_ICON_SRC" ]]; then
-  install -m 0644 "$CODEX_ICON_SRC" "$PLUGIN/plugin/ui/codex-app-ga-logo.png"
-else
-  log "WARNING: local Codex icon asset is missing; Viewer will use the OpenAI Blossom fallback"
-fi
-if [[ -f "$OPENCLAW_ICON_SRC" ]]; then
-  install -m 0644 "$OPENCLAW_ICON_SRC" "$PLUGIN/plugin/ui/openclaw-favicon.svg"
-else
-  log "WARNING: local OpenClaw favicon asset is missing; Viewer will show the text label without the mascot"
-fi
-if [[ -f "$HERMES_ICON_SRC" ]]; then
-  install -m 0644 "$HERMES_ICON_SRC" "$PLUGIN/plugin/ui/hermes-favicon-32.png"
-else
-  log "WARNING: local Hermes favicon asset is missing; Viewer will use the official remote PNG fallback"
-fi
-if [[ -f "$CLAUDE_ICON_SRC" ]]; then
-  install -m 0644 "$CLAUDE_ICON_SRC" "$PLUGIN/plugin/ui/claude-favicon.ico"
-else
-  log "WARNING: local Claude favicon asset is missing; Viewer will use the official remote favicon fallback"
-fi
-if [[ -f "$OMP_ICON_SRC" ]]; then
-  install -m 0644 "$OMP_ICON_SRC" "$PLUGIN/plugin/ui/omp-favicon.svg"
-else
-  log "WARNING: local OMP favicon asset is missing; Viewer will use the official omp.sh fallback"
-fi
-
-BRANDING_PATCHER=/root/apps/central-memory-bridges/deploy/apply-claude-mem-viewer-branding.mjs
-if node "$BRANDING_PATCHER" --root "$PLUGIN" && node "$BRANDING_PATCHER" --root "$PLUGIN" --check; then
-  log "Reapplied claude-mem platform icon branding"
-else
-  log "WARNING: platform icon branding could not be reapplied to marketplace UI; continuing official update"
-fi
-for cache_root in /root/.claude/plugins/cache/thedotmack/claude-mem/*; do
-  [[ -f "$cache_root/ui/viewer.html" ]] || continue
-  if [[ -f "$CODEX_ICON_SRC" ]]; then install -m 0644 "$CODEX_ICON_SRC" "$cache_root/ui/codex-app-ga-logo.png"; fi
-  if [[ -f "$OPENCLAW_ICON_SRC" ]]; then install -m 0644 "$OPENCLAW_ICON_SRC" "$cache_root/ui/openclaw-favicon.svg"; fi
-  if [[ -f "$HERMES_ICON_SRC" ]]; then install -m 0644 "$HERMES_ICON_SRC" "$cache_root/ui/hermes-favicon-32.png"; fi
-  if [[ -f "$CLAUDE_ICON_SRC" ]]; then install -m 0644 "$CLAUDE_ICON_SRC" "$cache_root/ui/claude-favicon.ico"; fi
-  if [[ -f "$OMP_ICON_SRC" ]]; then install -m 0644 "$OMP_ICON_SRC" "$cache_root/ui/omp-favicon.svg"; fi
-  tmp_brand=$(mktemp -d /tmp/claude-mem-brand-cache.XXXXXX)
-  mkdir -p "$tmp_brand/plugin"
-  ln -s "$cache_root/ui" "$tmp_brand/plugin/ui"
-  if node "$BRANDING_PATCHER" --root "$tmp_brand" && node "$BRANDING_PATCHER" --root "$tmp_brand" --check; then
-    log "Reapplied platform icon branding to cache $(basename "$cache_root")"
-  else
-    log "WARNING: platform icon branding could not be reapplied to cache $(basename "$cache_root")"
-  fi
-  rm -rf -- "$tmp_brand"
-done
+# Official Worker and Viewer/My Work bundles are kept unmodified (no UI/JS overlays).
 
 # Reassert production endpoint/path invariants and preserve the pre-update
 # provider configuration. claude-mem 13.21+ requires an explicit provider for

@@ -14,19 +14,10 @@ class TestAutomaticUpgradeContract(unittest.TestCase):
         self.assertIn('for k,v in old.items():', UPDATE)
         self.assertIn('d[k]=v', UPDATE)
 
-    def test_identity_patch_failure_aborts_update_before_worker_restart(self):
-        call = 'python3 /root/apps/central-memory-bridges/deploy/reapply-claude-mem-platform-ui.py'
-        self.assertIn(call, UPDATE)
-        self.assertNotIn('WARNING: platform identity UI overlay could not be reapplied', UPDATE)
-        self.assertIn('trap \'rc=$?;', UPDATE)
-        self.assertLess(UPDATE.index(call), UPDATE.index('systemctl start "$SERVICE"', UPDATE.index('npx --yes')))
-
-    def test_work_view_branding_self_heals_without_a_worker_restart(self):
-        self.assertIn('Already current; Viewer and My Work icon overlays verified', UPDATE)
-        self.assertIn('node "$BRANDING_PATCHER" --root "$PLUGIN" --check', UPDATE)
-        self.assertIn('&& node "$BRANDING_PATCHER" --root "$PLUGIN" --check', UPDATE)
-        self.assertIn('&& node "$BRANDING_PATCHER" --root "$tmp_brand" --check', UPDATE)
-
+    def test_weekly_updater_keeps_official_worker_unpatched(self):
+        self.assertNotIn('reapply-claude-mem-platform-ui.py', UPDATE)
+        self.assertNotIn('apply-claude-mem-viewer-branding.mjs', UPDATE)
+        self.assertIn("trap 'rc=$?;", UPDATE)
     def test_independent_hermes_provider_survives_official_installer(self):
         self.assertIn('HERMES_PROVIDER=/root/.hermes/plugins/claude-mem/__init__.py', UPDATE)
         self.assertIn('"$BACKUP/hermes-provider.py"', UPDATE)

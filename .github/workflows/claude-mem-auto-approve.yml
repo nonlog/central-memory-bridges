@@ -103,7 +103,6 @@ jobs:
           node --test shared/worker-search-compat.test.mjs web-mcp/full-memory-tools.test.mjs web-mcp/agent-identity.test.mjs web-mcp/client-platform.test.mjs
           node --test shared/confirmed-delete.test.mjs memory-admin-mcp/server.test.mjs
           node --test droid-marketplace/claude-mem/hooks/transcript.test.mjs
-          node --test tests/mywork-status.test.mjs tests/work-view-branding.test.mjs
           node --test tests/remote-worker-guard.test.cjs
           pwsh -NoProfile -File tests/central-client-sync.test.ps1
           node pi-extension/contract.test.mjs
@@ -113,19 +112,13 @@ jobs:
           node --test deploy/check-worker-upgrade.test.mjs
           bash -n deploy/claude-mem-weekly-update.sh
           bash -n deploy/claude-mem-manual-upgrade.sh
-      - name: Test production patches against this exact official Worker and My Work bundle
+      - name: Verify official Worker and Viewer JS syntax
         if: env.ALREADY_APPROVED == 'false'
         shell: bash
         run: |
           set -euo pipefail
-          python3 deploy/verify-staged-worker-overlay.py "$CANDIDATE_ROOT"
-          CLAUDE_MEM_BRANDING_NO_ICON_DOWNLOAD=1 node deploy/apply-claude-mem-viewer-branding.mjs --root "$CANDIDATE_ROOT"
-          CLAUDE_MEM_BRANDING_NO_ICON_DOWNLOAD=1 node deploy/apply-claude-mem-viewer-branding.mjs --root "$CANDIDATE_ROOT" --check
           node --check "$CANDIDATE_ROOT/plugin/scripts/worker-service.cjs"
           node --check "$CANDIDATE_ROOT/plugin/ui/viewer-bundle.js"
-          js=$(find "$CANDIDATE_ROOT/plugin/ui/work-view/assets" -maxdepth 1 -name 'index-cmb-*.js' -print -quit)
-          test -n "$js"
-          node --check "$js"
       - name: Publish successful exact-version/source approval
         if: github.ref == 'refs/heads/master' && github.event_name == 'workflow_dispatch' && env.ALREADY_APPROVED == 'false'
         shell: bash
