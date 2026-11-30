@@ -8,7 +8,7 @@ import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const paths=['deploy/claude-mem-weekly-update.sh','deploy/check-worker-upgrade.mjs',
-'deploy/upgrade-contract-digest.mjs','deploy/reapply-claude-mem-platform-ui.py',
+'deploy/upgrade-contract-digest.mjs',
 'deploy/apply-claude-mem-viewer-branding.mjs','deploy/react-mywork-compat.mjs',
 'deploy/mywork-status-compat.mjs','deploy/verify-worker-package.mjs',
 'deploy/verify-staged-worker-overlay.py','deploy/claude-mem-manual-upgrade.sh',
