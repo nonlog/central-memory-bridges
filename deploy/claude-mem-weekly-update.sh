@@ -245,6 +245,7 @@ exact={
     "CLAUDE_MEM_WORKER_INGEST_TOKEN", "CLAUDE_MEM_HOOK_SPOOL_TRANSPORT",
     "CLAUDE_MEM_WORK_VIEW_AUTO_REFRESH",
     "CLAUDE_MEM_AUTO_UPDATE",
+    "CLAUDE_MEM_ALLOWED_ORIGINS",
 }
 for k,v in old.items():
     if k in exact or any(k.startswith(pre) for pre in prefixes):
@@ -252,7 +253,8 @@ for k,v in old.items():
 d["CLAUDE_MEM_DATA_DIR"]="/srv/appdata/claude-mem"
 d["CLAUDE_MEM_WORKER_HOST"]="127.0.0.1"
 d["CLAUDE_MEM_WORKER_PORT"]=37777
-d["CLAUDE_MEM_ALLOWED_ORIGINS"]="https://claude-mem.414222.xyz,https://claude-mem-admin.414222.xyz,https://claude-mem.us-next.nolog.eu.org,https://claude-mem-admin.us-next.nolog.eu.org"
+if os.environ.get("CLAUDE_MEM_ALLOWED_ORIGINS"):
+    d["CLAUDE_MEM_ALLOWED_ORIGINS"]=os.environ["CLAUDE_MEM_ALLOWED_ORIGINS"]
 d["CLAUDE_MEM_WORKER_AUTOSTART"]="false"
 d["CLAUDE_MEM_RUNTIME"]="worker"
 t=p+".tmp"

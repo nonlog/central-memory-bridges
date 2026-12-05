@@ -57,11 +57,15 @@ export function resolveClientPlatform(clientId, decodeRegisteredClient) {
       return u.protocol === 'https:' && GEMINI_REDIRECT_HOSTS.has(u.hostname.toLowerCase());
     });
     if (isGemini) return 'gemini';
+    const executorHosts = (process.env.EXECUTOR_OAUTH_HOSTS || '')
+      .split(',')
+      .map((h) => h.trim().toLowerCase())
+      .filter(Boolean);
     const rules = [
       { platform: 'claude-web', hosts: ['claude.ai', 'claude.com'], callback: '/api/mcp/auth_callback' },
       { platform: 'grok-web', hosts: ['grok.com', 'www.grok.com'], callback: '/connectors-oauth-exchange-code' },
       { platform: 'muse-web', hosts: ['agent.meta.ai'], callback: '/api/hatch/oauth/callback' },
-      { platform: 'executor', hosts: ['executor.414222.xyz'], callback: '/api/oauth/callback' },
+      ...(executorHosts.length > 0 ? [{ platform: 'executor', hosts: executorHosts, callback: '/api/oauth/callback' }] : []),
     ];
     for (const rule of rules) {
       if (redirects.every((uri) => {

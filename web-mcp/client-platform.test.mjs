@@ -45,13 +45,20 @@ test('Claude Web and Grok Web OAuth callbacks are distinct from code clients', (
 
 
 test('Executor and Muse Web use their actual registered redirect hosts', () => {
-  assert.equal(classified(['https://executor.414222.xyz/api/oauth/callback']), 'executor');
-  assert.equal(classified(['https://agent.meta.ai/api/hatch/oauth/callback']), 'muse-web');
-  assert.equal(classified(['https://executor.414222.xyz.evil.invalid/api/oauth/callback']), 'chatgpt');
-  assert.equal(classified(['https://agent.meta.ai.evil.invalid/api/hatch/oauth/callback']), 'chatgpt');
-  assert.equal(classified(['https://agent.meta.ai/other']), 'chatgpt');
-  assert.equal(classified(['https://executor.414222.xyz/api/oauth/callback','https://untrusted.invalid/cb']), 'chatgpt');
-  assert.equal(classified(['http://executor.414222.xyz/api/oauth/callback']), 'chatgpt');
+  const prev = process.env.EXECUTOR_OAUTH_HOSTS;
+  process.env.EXECUTOR_OAUTH_HOSTS = 'executor.example.com';
+  try {
+    assert.equal(classified(['https://executor.example.com/api/oauth/callback']), 'executor');
+    assert.equal(classified(['https://agent.meta.ai/api/hatch/oauth/callback']), 'muse-web');
+    assert.equal(classified(['https://executor.example.com.evil.invalid/api/oauth/callback']), 'chatgpt');
+    assert.equal(classified(['https://agent.meta.ai.evil.invalid/api/hatch/oauth/callback']), 'chatgpt');
+    assert.equal(classified(['https://agent.meta.ai/other']), 'chatgpt');
+    assert.equal(classified(['https://executor.example.com/api/oauth/callback','https://untrusted.invalid/cb']), 'chatgpt');
+    assert.equal(classified(['http://executor.example.com/api/oauth/callback']), 'chatgpt');
+  } finally {
+    if (prev === undefined) delete process.env.EXECUTOR_OAUTH_HOSTS;
+    else process.env.EXECUTOR_OAUTH_HOSTS = prev;
+  }
 });
 
 test('Factory Droid is identified by its registered client metadata and callback set', () => {

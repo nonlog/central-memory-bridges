@@ -33,7 +33,16 @@ $CodexPluginId = 'claude-mem@claude-mem-local'
 $CodexDir = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $HomeDir '.codex' }
 $CodexCacheBase = Join-Path $CodexDir 'plugins\cache\claude-mem-local\claude-mem'
 $PinBranch = 'central-worker-pin'
-$RemoteWorkerHost = 'claude-mem.414222.xyz'
+$RemoteWorkerHost = if ($env:CLAUDE_MEM_WORKER_HOST) {
+  $env:CLAUDE_MEM_WORKER_HOST.Trim()
+} elseif (Test-Path $ClientSettingsPath) {
+  try { [string](Get-Content -LiteralPath $ClientSettingsPath -Raw | ConvertFrom-Json).CLAUDE_MEM_WORKER_HOST } catch { '' }
+} else {
+  ''
+}
+if ([string]::IsNullOrWhiteSpace($RemoteWorkerHost)) {
+  throw 'Set CLAUDE_MEM_WORKER_HOST in the environment or ~/.claude-mem/settings.json before running sync.'
+}
 $RemoteWorkerPort = 80
 $CliLauncherPath = $null
 $HookLauncherPath = Join-Path $HomeDir 'AppData\Local\claude-mem\bin\claude-mem.exe'

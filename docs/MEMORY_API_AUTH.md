@@ -13,7 +13,7 @@ relevant, in the `env` section of `%USERPROFILE%\.claude\settings.json`:
 ```json
 {
   "CLAUDE_MEM_RUNTIME": "worker",
-  "CLAUDE_MEM_WORKER_HOST": "claude-mem.414222.xyz",
+  "CLAUDE_MEM_WORKER_HOST": "claude-mem.example.com",
   "CLAUDE_MEM_WORKER_PORT": "80",
   "CLAUDE_MEM_WORKER_AUTOSTART": "false",
   "CLAUDE_MEM_HOOK_SPOOL_TRANSPORT": "http"
@@ -45,7 +45,7 @@ Changing this risk profile requires separate transport and authorization work.
 
 ChatGPT/Gemini/Claude/Grok/Muse/Executor `/chatgpt-mcp/*` routes still have
 their **independent OAuth** contract. The separate
-`claude-mem-admin.414222.xyz` Viewer remains protected by its Basic Auth.
+`claude-mem-admin.example.com` Viewer remains protected by its Basic Auth.
 These do not supply authentication for the raw public Worker API.
 
 `CLAUDE_MEM_WORKER_TOKEN` is a legacy optional Bearer header for bespoke
@@ -55,7 +55,7 @@ deletes require a token. Never reuse the ingest token for admin API calls.
 
 ## Verification
 
-- Worker: `GET http://claude-mem.414222.xyz:80/api/health` reports
+- Worker: `GET http://claude-mem.example.com:80/api/health` reports
   `status:ok`, `mcpReady:true`.
 - No token: `POST /api/spool/ingest` returns 401.
 - Correct token + malformed spool envelope: request passes authentication and

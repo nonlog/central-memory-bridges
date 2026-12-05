@@ -14,7 +14,24 @@ import { canonicalProjectName, projectNameForCwd } from "../shared/project-name.
 import { recordRecallDiagnostic } from "../recall-bridge/telemetry.mjs";
 import { workerSearchMajor, planMemorySearch, planDumbSearch, formatWorkerSearchResult, compactSmartSearchIndex } from "../shared/worker-search-compat.mjs";
 
-const WORKER = (process.env.CLAUDE_MEM_WORKER_URL || "https://claude-mem.414222.xyz").replace(/\/$/, "");
+function resolveDefaultWorkerUrl(): string {
+  const explicit = (process.env.CLAUDE_MEM_WORKER_URL || "").trim();
+  if (explicit) return explicit;
+  let host = (process.env.CLAUDE_MEM_WORKER_HOST || "").trim();
+  if (!host) {
+    try {
+      const raw = JSON.parse(readFileSync(path.join(homedir(), ".claude-mem", "settings.json"), "utf8"));
+      host = String(raw?.CLAUDE_MEM_WORKER_HOST || "").trim();
+    } catch {}
+  }
+  if (!host) return "http://127.0.0.1:37777";
+  if (/^https?:\/\//i.test(host)) return host;
+  return /^(127\.0\.0\.1|localhost)$/i.test(host)
+    ? `http://${host}:${process.env.CLAUDE_MEM_WORKER_PORT || 37777}`
+    : `https://${host}`;
+}
+
+const WORKER = resolveDefaultWorkerUrl().replace(/\/$/, "");
 
 const BASE_PROJECT = "pi";
 const PLATFORM_SOURCE = "pi";
