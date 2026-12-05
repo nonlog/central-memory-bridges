@@ -65,8 +65,8 @@ The `~/.central-memory-bridges/recall.json` config can include:
   "maxCandidates": 4,
   "maxBanks": 4,
   "searchLimit": 6,
-  "workerUrl": "https://claude-mem.414222.xyz",
-  "hindsightUrl": "https://hindsight.414222.xyz",
+  "workerUrl": "https://claude-mem.example.com",
+  "hindsightUrl": "https://hindsight.example.com",
   "hindsightTokenEnv": "HINDSIGHT_API_TOKEN"
 }
 ```

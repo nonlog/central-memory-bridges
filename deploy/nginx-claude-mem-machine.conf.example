@@ -1,6 +1,6 @@
 server {
     listen 127.0.0.1:37779;
-    server_name claude-mem.414222.xyz;
+    server_name claude-mem.example.com;
 
     # OAuth metadata discovery for ChatGPT custom MCP apps.
     location ~ ^/\.well-known/oauth-(protected-resource|authorization-server)(/.*)?$ {
@@ -102,21 +102,21 @@ server {
     # The public browser interface is not a safe unauthenticated viewer.
     # The existing admin virtual host uses Basic Auth for My Work / Viewer.
     location = / {
-        return 302 https://claude-mem-admin.414222.xyz/;
+        return 302 https://claude-mem-admin.example.com/;
     }
     location = /viewer {
-        return 302 https://claude-mem-admin.414222.xyz/viewer;
+        return 302 https://claude-mem-admin.example.com/viewer;
     }
     location = /viewer.html {
-        return 302 https://claude-mem-admin.414222.xyz/viewer;
+        return 302 https://claude-mem-admin.example.com/viewer;
     }
     location ^~ /work-view/ {
-        return 302 https://claude-mem-admin.414222.xyz$request_uri;
+        return 302 https://claude-mem-admin.example.com$request_uri;
     }
-    location = /work-view { return 302 https://claude-mem-admin.414222.xyz/; }
-    location = /tv { return 302 https://claude-mem-admin.414222.xyz/tv; }
-    location = /tv.html { return 302 https://claude-mem-admin.414222.xyz/tv.html; }
-    location = /restart { return 302 https://claude-mem-admin.414222.xyz/restart; }
+    location = /work-view { return 302 https://claude-mem-admin.example.com/; }
+    location = /tv { return 302 https://claude-mem-admin.example.com/tv; }
+    location = /tv.html { return 302 https://claude-mem-admin.example.com/tv.html; }
+    location = /restart { return 302 https://claude-mem-admin.example.com/restart; }
     # The public live observation stream would disclose memory contents.
     location = /stream { return 403; }
 

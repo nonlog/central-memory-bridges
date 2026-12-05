@@ -13,8 +13,8 @@ import { readRecallSession, saveRecallSession, memoryFingerprint } from './sessi
 
 export const DEFAULTS = Object.freeze({
   mode: 'shadow', // shadow | inject | off
-  workerUrl: 'https://claude-mem.414222.xyz',
-  hindsightUrl: 'https://hindsight.414222.xyz',
+  workerUrl: 'http://127.0.0.1:37777',
+  hindsightUrl: 'http://127.0.0.1:38888',
   hindsightTokenEnv: 'HINDSIGHT_API_TOKEN',
   timeoutMs: 8000,
   maxChars: 2500,
@@ -44,7 +44,13 @@ function clip(n, fallback, min, max) {
 export function readConfig({ configPath, home = homedir() } = {}) {
   const file = configPath || process.env.MEMORY_RECALL_CONFIG || join(home, '.central-memory-bridges', 'recall.json');
   const raw = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
-  const config = { ...DEFAULTS, ...raw };
+  const envUrls = {};
+  if (process.env.CLAUDE_MEM_WORKER_URL) envUrls.workerUrl = process.env.CLAUDE_MEM_WORKER_URL.replace(/\/$/, '');
+  else if (process.env.CLAUDE_MEM_WORKER_HOST && !/^(127\.0\.0\.1|localhost)$/i.test(process.env.CLAUDE_MEM_WORKER_HOST)) {
+    envUrls.workerUrl = `https://${process.env.CLAUDE_MEM_WORKER_HOST.trim()}`;
+  }
+  if (process.env.HINDSIGHT_URL) envUrls.hindsightUrl = process.env.HINDSIGHT_URL.replace(/\/$/, '');
+  const config = { ...DEFAULTS, ...envUrls, ...raw };
   if (!['shadow','inject','off'].includes(config.mode)) throw new Error('Unsupported unified memory mode');
   config.timeoutMs = clip(config.timeoutMs, 8000, 1200, 20000);
   config.maxChars = clip(config.maxChars, DEFAULTS.maxChars, 1200, 16000);

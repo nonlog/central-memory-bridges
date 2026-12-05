@@ -15,7 +15,7 @@ const WORKER = (process.env.CLAUDE_MEM_WORKER || 'http://127.0.0.1:37777').repla
 const HINDSIGHT_URL = (process.env.HINDSIGHT_URL || 'http://127.0.0.1:38888').replace(/\/$/, '');
 const HINDSIGHT_API_KEY = (process.env.HINDSIGHT_API_KEY || process.env.HINDSIGHT_API_TOKEN || process.env.HINDSIGHT_ACCESS_KEY || '').trim();
 const HINDSIGHT_DEFAULT_BANK = (process.env.HINDSIGHT_DEFAULT_BANK || 'agent-central').trim();
-const EXTERNAL_BASE = (process.env.EXTERNAL_BASE || 'https://claude-mem.414222.xyz').replace(/\/$/, '');
+const EXTERNAL_BASE = (process.env.EXTERNAL_BASE || 'http://127.0.0.1:18790').replace(/\/$/, '');
 const RESOURCE_URL = `${EXTERNAL_BASE}/mcp`;
 const LEGACY_RESOURCE_URLS = new Set(
   (process.env.LEGACY_RESOURCE_URLS || `${new URL(EXTERNAL_BASE).origin}/chatgpt-mcp/mcp`)
@@ -450,7 +450,13 @@ function issueTokens(clientId, scope, subject = 'www') {
   return { access_token: access, token_type: 'Bearer', expires_in: ACCESS_TTL, refresh_token: refresh, scope: scopes.join(' ') };
 }
 
-const app = createMcpExpressApp({ host: HOST, allowedHosts: ['127.0.0.1', 'localhost', 'claude-mem.414222.xyz'] });
+const allowedHosts = [...new Set([
+  '127.0.0.1',
+  'localhost',
+  new URL(EXTERNAL_BASE).hostname,
+  ...(process.env.ALLOWED_HOSTS || '').split(',').map((h) => h.trim()).filter(Boolean),
+])];
+const app = createMcpExpressApp({ host: HOST, allowedHosts });
 app.use(express.urlencoded({ extended: false }));
 
 const authMetadata = {
