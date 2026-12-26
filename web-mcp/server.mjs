@@ -50,7 +50,7 @@ function seal(prefix, payload) {
   const body = b64url(JSON.stringify(payload));
   return `${prefix}.${body}.${mac(`${prefix}.${body}`)}`;
 }
-function open(prefix, token) {
+function open(prefix, token, { ignoreExp = false } = {}) {
   const parts = String(token || '').split('.');
   if (parts.length !== 3 || parts[0] !== prefix) throw new Error('invalid token');
   const signed = `${parts[0]}.${parts[1]}`;
@@ -58,7 +58,7 @@ function open(prefix, token) {
   const got = Buffer.from(parts[2]);
   if (expected.length !== got.length || !crypto.timingSafeEqual(expected, got)) throw new Error('invalid signature');
   const value = JSON.parse(unb64url(parts[1]));
-  if (value.exp && Date.now() / 1000 > value.exp) throw new Error('expired');
+  if (!ignoreExp && value.exp && Date.now() / 1000 > value.exp) throw new Error('expired');
   return value;
 }
 function now() {
@@ -495,7 +495,6 @@ app.post(['/oauth/register', '/chatgpt-mcp/oauth/register'], (req, res) => {
     ...(clientName ? { client_name: clientName } : {}),
     ...(clientUri ? { client_uri: clientUri } : {}),
     iat,
-    exp: iat + REFRESH_TTL,
     token_endpoint_auth_method: 'none',
   };
   const clientId = seal('cl', payload);
@@ -518,7 +517,7 @@ app.get(['/oauth/authorize', '/chatgpt-mcp/oauth/authorize'], (req, res) => {
     const { response_type, client_id, redirect_uri, code_challenge, code_challenge_method, state, scope, resource } = req.query;
     if (response_type !== 'code') return oauthError(res, 400, 'unsupported_response_type', 'Only authorization code is supported');
     if (!client_id || !redirect_uri || !code_challenge || code_challenge_method !== 'S256') return oauthError(res, 400, 'invalid_request', 'PKCE S256, client_id, and redirect_uri are required');
-    const client = open('cl', client_id);
+    const client = open('cl', client_id, { ignoreExp: true });
     if (!client.redirect_uris.includes(String(redirect_uri))) return oauthError(res, 400, 'invalid_request', 'redirect_uri is not registered');
     if (resource && resource !== RESOURCE_URL && !LEGACY_RESOURCE_URLS.has(String(resource).replace(/\/$/, ''))) return oauthError(res, 400, 'invalid_target', 'resource does not match this MCP server');
     const scopes = normalizeScopes(scope);
@@ -568,7 +567,7 @@ function requireBearer(req, res, next) {
     req.centralMemoryAuth = token;
     // Verified stateless OAuth client IDs retain the registration redirect URIs.
     // Gemini and ChatGPT can safely share /mcp without sharing platform labels.
-    req.centralMemoryPlatform = resolveClientPlatform(token.client_id, (id) => open('cl', id));
+    req.centralMemoryPlatform = resolveClientPlatform(token.client_id, (id) => open('cl', id, { ignoreExp: true }));
     next();
   } catch (error) {
     res.set('WWW-Authenticate', `Bearer resource_metadata="${EXTERNAL_BASE}/.well-known/oauth-protected-resource", scope="memory:read memory:write"`);

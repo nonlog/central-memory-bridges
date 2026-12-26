@@ -23,15 +23,15 @@ function seal(prefix, payload) {
   return `${prefix}.${body}.${sig}`;
 }
 
-function accessToken(scope) {
+function accessToken(scope, clientId = 'scope-test-client', expOffset = 300) {
   const now = Math.floor(Date.now() / 1000);
   return seal('at', {
     kind: 'access',
     sub: 'scope-test',
-    client_id: 'scope-test-client',
+    client_id: clientId,
     scope,
     iat: now,
-    exp: now + 300,
+    exp: now + expOffset,
   });
 }
 
@@ -126,6 +126,7 @@ before(async () => {
       CLAUDE_MEM_WORKER: `http://127.0.0.1:${workerPort}`,
       EXTERNAL_BASE: `http://127.0.0.1:${bridgePort}`,
       OAUTH_SECRET: oauthSecret,
+      EXECUTOR_OAUTH_HOSTS: 'executor.example.test',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -173,4 +174,44 @@ test('memory:read memory:write token can call write tools', async () => {
   assert.equal(response.result?.isError, undefined);
   assert.equal(response.result?.structuredContent?.ok, true);
   assert.equal(workerWriteCount, 3);
+});
+
+test('DCR client_id omits exp and legacy expired cl.* still resolves platform without weakening access token expiry', async () => {
+  const regRes = await fetch(`http://127.0.0.1:${bridgePort}/oauth/register`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      client_name: 'Executor Test',
+      redirect_uris: ['https://executor.example.test/api/oauth/callback'],
+    }),
+  });
+  assert.equal(regRes.status, 201);
+  const reg = await regRes.json();
+  const parts = String(reg.client_id).split('.');
+  assert.equal(parts[0], 'cl');
+  const decoded = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+  assert.equal(decoded.exp, undefined);
+
+  const now = Math.floor(Date.now() / 1000);
+  const legacyClientId = seal('cl', {
+    redirect_uris: ['https://executor.example.test/api/oauth/callback'],
+    client_name: 'Legacy Executor (>30d)',
+    iat: now - 40 * 86400,
+    exp: now - 10 * 86400,
+    token_endpoint_auth_method: 'none',
+  });
+
+  const perm = await callTool(accessToken('memory:read memory:write', legacyClientId), 'memory_admin_permissions', {});
+  assert.equal(perm.result?.structuredContent?.platform, 'executor');
+
+  const expiredAtRes = await fetch(`http://127.0.0.1:${bridgePort}/mcp`, {
+    method: 'POST',
+    headers: {
+      authorization: `Bearer ${accessToken('memory:read', legacyClientId, -60)}`,
+      accept: 'application/json, text/event-stream',
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'memory_admin_permissions', arguments: {} } }),
+  });
+  assert.equal(expiredAtRes.status, 401);
 });
