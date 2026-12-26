@@ -47,6 +47,19 @@ const MAX_TOOL_PAYLOAD_CHARS = 16_000;
 const MAX_TOOL_TEXT_CHARS = 12_000;
 const SEMANTIC_INJECT = parseBool(process.env.CLAUDE_MEM_SEMANTIC_INJECT, false);
 const SEMANTIC_INJECT_LIMIT = clampInt(process.env.CLAUDE_MEM_SEMANTIC_INJECT_LIMIT, 5, 1, 20);
+const EXPOSE_ALL_TOOLS = parseBool(process.env.CLAUDE_MEM_EXPOSE_ALL_TOOLS, false);
+const SECONDARY_EXPOSURE = EXPOSE_ALL_TOOLS ? ("direct" as const) : ("deferred" as const);
+const CENTRAL_MEMORY_NAMESPACE = {
+  name: "central_memory",
+  description: "Central Claude-Mem auxiliary recall, timeline, observation batch, and cross-session work-state tools.",
+};
+const READ_ONLY_ANNOTATIONS = {
+  readOnlyHint: true,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: false,
+};
+const WORK_STATE_TOOLS = ["work_state_read", "work_state_write"] as const;
 const WORK_STATE_CONTEXT_HEADER = "# Work state: your to-do lists and working state";
 const WORK_STATE_RULE_END = "- Read every list, closed items included: work_state_read with includeClosed=true";
 const WORK_STATE_GUIDANCE = `${WORK_STATE_CONTEXT_HEADER}\nUse work_state_write as the canonical cross-session to-do/state tool for this checkout; use work_state_read to inspect it, including closed items when needed.`;
@@ -128,6 +141,17 @@ function extractWorkerText(raw: any): string {
       .join("\n");
   }
   return JSON.stringify(raw);
+}
+
+function nonEmptyWorkState(raw: any): string {
+  if (!raw || (typeof raw === "object" && !Array.isArray(raw) && !Array.isArray(raw?.content) && Object.keys(raw).length === 0)) {
+    return "";
+  }
+  const text = extractWorkerText(raw).trim();
+  if (!text || text === "{}" || /^Nothing open for\b/i.test(text) || /^No work[- ]state\b/i.test(text)) {
+    return "";
+  }
+  return text;
 }
 
 function stripWorkStateContext(text: string): { hadWorkState: boolean; text: string } {
@@ -304,17 +328,40 @@ export default function centralClaudeMem(pi: ExtensionAPI) {
     ]);
   };
 
+  const syncWorkStateTools = (hasWorkState: boolean) => {
+    if (EXPOSE_ALL_TOOLS) return;
+    const getActive = (pi as any).getActiveTools;
+    const setActive = (pi as any).setActiveTools;
+    if (typeof getActive !== "function" || typeof setActive !== "function") return;
+    try {
+      const active: string[] = getActive.call(pi);
+      if (!Array.isArray(active)) return;
+      if (hasWorkState) {
+        const missing = WORK_STATE_TOOLS.filter((name) => !active.includes(name));
+        if (missing.length > 0) setActive.call(pi, [...active, ...missing]);
+      } else {
+        const filtered = active.filter((name) => !WORK_STATE_TOOLS.includes(name as any));
+        if (filtered.length !== active.length) setActive.call(pi, filtered);
+      }
+    } catch {}
+  };
+
   const loadSessionContext = async (session: SessionState) => {
     session.memory = "";
+    let hasWorkState = false;
     if (modeFor(readConfig(), "pi") === "inject") {
       // Do not inject Claude-mem's historical session context twice. Retain
       // its separately managed Work State guidance and *all capture hooks*.
       try {
         const q = new URLSearchParams({ cwd: session.cwd });
         const raw = await request("/api/work-state?" + q.toString(), {}, HTTP_TIMEOUT_MS);
-        const state = extractWorkerText(raw).trim();
-        if (state) session.memory = (WORK_STATE_GUIDANCE + "\n" + state).slice(0, MAX_CONTEXT_CHARS);
+        const state = nonEmptyWorkState(raw);
+        if (state) {
+          hasWorkState = true;
+          session.memory = (WORK_STATE_GUIDANCE + "\n" + state).slice(0, MAX_CONTEXT_CHARS);
+        }
       } catch {}
+      if (current === session) syncWorkStateTools(hasWorkState);
       return;
     }
     try {
@@ -328,8 +375,11 @@ export default function centralClaudeMem(pi: ExtensionAPI) {
         try {
           const q = new URLSearchParams({ cwd: session.cwd });
           const state = await request("/api/work-state?" + q.toString(), {}, HTTP_TIMEOUT_MS);
-          const stateText = extractWorkerText(state).trim();
-          if (stateText) blocks.push(WORK_STATE_GUIDANCE + "\n" + stateText);
+          const stateText = nonEmptyWorkState(state);
+          if (stateText) {
+            hasWorkState = true;
+            blocks.push(WORK_STATE_GUIDANCE + "\n" + stateText);
+          }
         } catch {}
       }
 
@@ -338,6 +388,7 @@ export default function centralClaudeMem(pi: ExtensionAPI) {
     } catch {
       session.memory = "";
     }
+    if (current === session) syncWorkStateTools(hasWorkState);
   };
 
   const beginSession = async (_event: any, ctx: any) => {
@@ -691,15 +742,15 @@ export default function centralClaudeMem(pi: ExtensionAPI) {
     return extractWorkerText(raw);
   };
 
-  // Preserve the existing cross-client search tool name for compatibility.
+  // Preserve the existing cross-client search tool name for codemode/tool_search compatibility,
+  // while keeping only unified mem_search + claude_mem_remember declared directly by default.
   pi.registerTool({
     name: "claude_mem_search",
     label: "Central Memory Search",
     description: "Search the shared central claude-mem pool across Pi, Claude Code, Codex, OpenClaw, Hermes, ChatGPT, and other projects.",
-    promptSnippet: "Search shared cross-client memory",
-    promptGuidelines: [
-      "Use claude_mem_search when prior work, decisions, preferences, deployments, or context from another client may be relevant.",
-    ],
+    exposure: SECONDARY_EXPOSURE,
+    namespace: CENTRAL_MEMORY_NAMESPACE,
+    annotations: READ_ONLY_ANNOTATIONS,
     parameters: Type.Object({
       query: Type.String({ minLength: 1, maxLength: 1000 }),
       limit: Type.Optional(Type.Number({ minimum: 1, maximum: 20 })),
@@ -714,22 +765,29 @@ export default function centralClaudeMem(pi: ExtensionAPI) {
     },
   });
 
-  // The Worker 14 guided workflow uses /api/mem-search; Worker 15 deleted that
-  // endpoint. Keep mem_search as a compatibility name: on 15 it provides the
-  // first Smart-search index, followed by mem_timeline and mem_get_observations.
+  // Unified direct memory recall tool: handles Smart search index (or mode="auto" shallow lookup),
+  // direct full observation batch fetch (ids=[...]), and surrounding timeline inspection (anchor=...),
+  // plus Worker 14 guided continuation compatibility.
   pi.registerTool({
     name: "mem_search",
     label: "Memory Search",
-    description: "Smart memory search. On Worker 15 use mem_search({query}) for index, then mem_timeline and mem_get_observations. mode=auto is optional shallow dumb search. On Worker 14 the guided continuation protocol still works.",
-    promptSnippet: "Search memory with progressive disclosure",
+    description: "Unified central memory recall. Use query for Smart search index (or mode=\"auto\" for shallow lookup), ids=[...] to fetch full observation records, or anchor=<id> to inspect surrounding timeline.",
+    promptSnippet: "Search central memory, fetch observations by ID, or inspect timeline",
+    promptGuidelines: [
+      "Relevant cross-client memory is recalled automatically; use mem_search when deeper history is needed (query for index, then ids or anchor for details).",
+    ],
+    exposure: "direct",
+    annotations: READ_ONLY_ANNOTATIONS,
     parameters: Type.Object({
       query: Type.Optional(Type.String({ minLength: 1, maxLength: 500 })),
+      ids: Type.Optional(Type.Array(Type.Integer({ minimum: 1 }), { minItems: 1, maxItems: 100 })),
+      anchor: Type.Optional(Type.Union([Type.Integer({ minimum: 1 }), Type.String({ minLength: 1, maxLength: 128 })])),
       mode: Type.Optional(Type.String({ pattern: "^(guided|auto)$" })),
       project: Type.Optional(Type.String({ minLength: 1, maxLength: 256 })),
       limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 20 })),
       maxDetails: Type.Optional(Type.Integer({ minimum: 1, maximum: 5 })),
-      depthBefore: Type.Optional(Type.Integer({ minimum: 0, maximum: 3 })),
-      depthAfter: Type.Optional(Type.Integer({ minimum: 0, maximum: 3 })),
+      depthBefore: Type.Optional(Type.Integer({ minimum: 0, maximum: 50 })),
+      depthAfter: Type.Optional(Type.Integer({ minimum: 0, maximum: 50 })),
       continuation: Type.Optional(Type.String({ pattern: "^ms_[A-Za-z0-9_-]{24}$" })),
       selectedIds: Type.Optional(
         Type.Array(
@@ -742,16 +800,51 @@ export default function centralClaudeMem(pi: ExtensionAPI) {
       ),
     }),
     async execute(_toolCallId, params) {
+      const continuation = typeof params.continuation === "string" ? params.continuation.trim() : "";
+
+      if (!continuation && Array.isArray(params.ids) && params.ids.length > 0) {
+        if (params.anchor !== undefined || params.query !== undefined) {
+          return toolResult("Supply only one of query, ids, or anchor.", { error: true });
+        }
+        try {
+          const raw = await request(
+            "/api/observations/batch",
+            { method: "POST", body: JSON.stringify({ ids: params.ids }) },
+            SEARCH_TIMEOUT_MS,
+          );
+          return toolResult(extractWorkerText(raw), { source: "central-claude-mem", searchStep: "observations" });
+        } catch (error: any) {
+          return toolResult("Memory observation fetch failed: " + error.message, { error: true });
+        }
+      }
+
+      if (!continuation && params.anchor !== undefined) {
+        if (params.query !== undefined) {
+          return toolResult("Supply only one of query, ids, or anchor.", { error: true });
+        }
+        const q = new URLSearchParams({ anchor: String(params.anchor) });
+        if (params.depthBefore !== undefined) q.set("depth_before", String(params.depthBefore));
+        if (params.depthAfter !== undefined) q.set("depth_after", String(params.depthAfter));
+        if (params.project) q.set("project", safeProject(String(params.project)));
+        try {
+          return toolResult(await executeRead("/api/timeline?" + q.toString()), {
+            source: "central-claude-mem",
+            searchStep: "timeline",
+          });
+        } catch (error: any) {
+          return toolResult("Memory timeline failed: " + error.message, { error: true });
+        }
+      }
+
       const mode = params.mode === undefined ? "guided" : String(params.mode);
       if (mode !== "guided" && mode !== "auto") {
         return toolResult("mode must be guided or auto.", { error: true });
       }
 
-      const continuation = typeof params.continuation === "string" ? params.continuation.trim() : "";
       const query = typeof params.query === "string" ? params.query.trim() : "";
 
       if (!continuation) {
-        if (!query) return toolResult("Start mem_search with a query.", { error: true });
+        if (!query) return toolResult("Start mem_search with query, ids, or anchor.", { error: true });
         if (Buffer.byteLength(query, "utf8") > 1024) {
           return toolResult("query must be at most 1024 UTF-8 bytes.", { error: true });
         }
@@ -778,8 +871,8 @@ export default function centralClaudeMem(pi: ExtensionAPI) {
       }
       if (params.limit !== undefined) body.limit = params.limit;
       if (params.maxDetails !== undefined) body.maxDetails = params.maxDetails;
-      if (params.depthBefore !== undefined) body.depthBefore = params.depthBefore;
-      if (params.depthAfter !== undefined) body.depthAfter = params.depthAfter;
+      if (params.depthBefore !== undefined) body.depthBefore = Math.min(params.depthBefore, 3);
+      if (params.depthAfter !== undefined) body.depthAfter = Math.min(params.depthAfter, 3);
       if (continuation) body.continuation = continuation;
       if (params.selectedIds !== undefined) body.selectedIds = params.selectedIds;
 
@@ -811,7 +904,9 @@ export default function centralClaudeMem(pi: ExtensionAPI) {
     name: "dumb_search",
     label: "Dumb Memory Search",
     description: "Optional shallow one-call memory lookup. On Worker 15 uses /api/dumb-search; on Worker 14 falls back to legacy auto mode. Prefer Smart mem_search → mem_timeline → mem_get_observations.",
-    promptSnippet: "Optional shallow memory lookup",
+    exposure: SECONDARY_EXPOSURE,
+    namespace: CENTRAL_MEMORY_NAMESPACE,
+    annotations: READ_ONLY_ANNOTATIONS,
     parameters: Type.Object({
       query: Type.String({ minLength: 1, maxLength: 500 }),
       project: Type.Optional(Type.String({ minLength: 1, maxLength: 256 })),
@@ -841,7 +936,9 @@ export default function centralClaudeMem(pi: ExtensionAPI) {
     name: "mem_timeline",
     label: "Memory Timeline",
     description: "Inspect the neighborhood of an observation ID or search query. Supply exactly one of anchor or query.",
-    promptSnippet: "Inspect nearby memory context",
+    exposure: SECONDARY_EXPOSURE,
+    namespace: CENTRAL_MEMORY_NAMESPACE,
+    annotations: READ_ONLY_ANNOTATIONS,
     parameters: Type.Object({
       anchor: Type.Optional(Type.Union([Type.Number(), Type.String()])),
       query: Type.Optional(Type.String()),
@@ -871,7 +968,9 @@ export default function centralClaudeMem(pi: ExtensionAPI) {
     name: "mem_get_observations",
     label: "Memory Observations",
     description: "Fetch full observation records by numeric IDs selected from Smart mem_search and mem_timeline. Summary IDs (S...) and prompt IDs (P...) are not observation IDs.",
-    promptSnippet: "Fetch selected memory observations",
+    exposure: SECONDARY_EXPOSURE,
+    namespace: CENTRAL_MEMORY_NAMESPACE,
+    annotations: READ_ONLY_ANNOTATIONS,
     parameters: Type.Object({
       ids: Type.Array(Type.Number({ minimum: 1 }), { minItems: 1, maxItems: 100 }),
     }),
@@ -893,7 +992,9 @@ export default function centralClaudeMem(pi: ExtensionAPI) {
     name: "claude_mem_recent",
     label: "Central Memory Recent",
     description: "Read recent central claude-mem context for a known project.",
-    promptSnippet: "Read recent memory from a known project",
+    exposure: SECONDARY_EXPOSURE,
+    namespace: CENTRAL_MEMORY_NAMESPACE,
+    annotations: READ_ONLY_ANNOTATIONS,
     parameters: Type.Object({
       project: Type.String({ minLength: 1, maxLength: 96 }),
       limit: Type.Optional(Type.Number({ minimum: 1, maximum: 20 })),
@@ -913,6 +1014,8 @@ export default function centralClaudeMem(pi: ExtensionAPI) {
     label: "Work State Write",
     description: "Append one update to this checkout's canonical cross-session to-do list or working state. Use when Work State context is present (Worker 13.29+).",
     promptSnippet: "Update canonical cross-session work state",
+    exposure: SECONDARY_EXPOSURE,
+    namespace: CENTRAL_MEMORY_NAMESPACE,
     parameters: Type.Object({
       list: Type.String({ minLength: 1, maxLength: 200 }),
       fields: Type.Record(
@@ -953,6 +1056,9 @@ export default function centralClaudeMem(pi: ExtensionAPI) {
     label: "Work State Read",
     description: "Read this checkout's canonical cross-session to-do lists and working state. Use when Work State context is present (Worker 13.29+).",
     promptSnippet: "Read canonical cross-session work state",
+    exposure: SECONDARY_EXPOSURE,
+    namespace: CENTRAL_MEMORY_NAMESPACE,
+    annotations: READ_ONLY_ANNOTATIONS,
     parameters: Type.Object({
       list: Type.Optional(Type.String({ minLength: 1, maxLength: 200 })),
       includeClosed: Type.Optional(Type.Boolean()),
@@ -975,6 +1081,7 @@ export default function centralClaudeMem(pi: ExtensionAPI) {
     label: "Central Memory Remember",
     description: "Explicitly write a durable fact, decision, preference, or work result into the shared central claude-mem pool. Common secret formats are redacted before storage.",
     promptSnippet: "Store durable information in shared memory",
+    exposure: "direct",
     parameters: Type.Object({
       content: Type.String({ minLength: 1, maxLength: 20_000 }),
       project: Type.Optional(Type.String({ maxLength: 96 })),

@@ -30,6 +30,9 @@ requireText('name: "work_state_read"', "custom Work State support must remain");
 requireText('name: "work_state_write"', "custom Work State support must remain");
 requireText('name: "claude_mem_recent"', "custom recent-memory tool must remain");
 requireText('name: "claude_mem_remember"', "custom durable remember tool must remain");
+requireText('SECONDARY_EXPOSURE', "auxiliary tools must default to deferred exposure");
+requireText('CENTRAL_MEMORY_NAMESPACE', "auxiliary tools must declare a namespace");
+requireText('syncWorkStateTools', "Work State tools must activate dynamically only when needed");
 requireText('redactSecrets', "client-side secret redaction must remain");
 
 const beforeStart = source.slice(

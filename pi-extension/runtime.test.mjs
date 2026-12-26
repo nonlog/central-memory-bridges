@@ -5,11 +5,15 @@ import { join } from "node:path";
 
 process.env.CLAUDE_MEM_WORKER_URL = "https://worker.test";
 process.env.CLAUDE_MEM_SEMANTIC_INJECT = "false";
+const initialRecallDir = mkdtempSync(join(tmpdir(), "pi-recall-init-"));
+process.env.MEMORY_RECALL_CONFIG = join(initialRecallDir, "recall.json");
+writeFileSync(process.env.MEMORY_RECALL_CONFIG, JSON.stringify({ mode: "off" }));
 
 const calls = [];
 let initMode = "normal";
 let nativePromptCurrent = true;
 let workerVersion = "14.0.1";
+let workStatePayload = "";
 
 globalThis.fetch = async (input, init = {}) => {
   const url = new URL(String(input));
@@ -52,6 +56,7 @@ globalThis.fetch = async (input, init = {}) => {
   );
   if (url.pathname === "/api/timeline") return new Response("timeline");
   if (url.pathname === "/api/observations/batch") return Response.json({ content: [{ type: "text", text: "observation" }] });
+  if (url.pathname === "/api/work-state") return new Response(workStatePayload);
   return Response.json({ ok: true });
 };
 
@@ -59,12 +64,19 @@ const { default: extension } = await import("./.ci/index.mjs");
 
 const handlers = new Map();
 const tools = new Map();
+let activeTools = ["mem_search", "claude_mem_remember"];
 const pi = {
   on(name, handler) {
     handlers.set(name, handler);
   },
   registerTool(tool) {
     tools.set(tool.name, tool);
+  },
+  getActiveTools() {
+    return [...activeTools];
+  },
+  setActiveTools(next) {
+    activeTools = [...next];
   },
 };
 
@@ -299,6 +311,36 @@ assert.ok(tools.has("claude_mem_remember"));
 assert.ok(tools.has("work_state_read"));
 assert.ok(tools.has("work_state_write"));
 
+// Verify tool consolidation: only mem_search and claude_mem_remember are direct by default;
+// auxiliary/redundant tools are deferred under central_memory namespace.
+assert.equal(tools.get("mem_search").exposure, "direct");
+assert.equal(tools.get("claude_mem_remember").exposure, "direct");
+for (const deferredName of [
+  "claude_mem_search",
+  "dumb_search",
+  "mem_timeline",
+  "mem_get_observations",
+  "claude_mem_recent",
+  "work_state_read",
+  "work_state_write",
+]) {
+  assert.equal(tools.get(deferredName).exposure, "deferred", `${deferredName} should be deferred`);
+  assert.equal(tools.get(deferredName).namespace?.name, "central_memory");
+}
+
+// Verify unified mem_search handles ids batch fetch and anchor timeline directly.
+const directObs = await tools.get("mem_search").execute("mem-ids", { ids: [7, 8] });
+assert.equal(directObs.details.searchStep, "observations");
+assert.match(directObs.content[0].text, /observation/);
+const directTimeline = await tools.get("mem_search").execute("mem-anchor", {
+  anchor: 7,
+  depthBefore: 2,
+  depthAfter: 3,
+  project: "project",
+});
+assert.equal(directTimeline.details.searchStep, "timeline");
+assert.match(directTimeline.content[0].text, /timeline/);
+
 // The official Worker rejects non-finite/unsafe numeric values, and the Pi
 // bridge must refuse those before issuing an HTTP write.
 const wsBefore = calls.filter((call) => call.route === "/api/work-state/entries").length;
@@ -329,7 +371,16 @@ try {
   writeFileSync(process.env.MEMORY_RECALL_CONFIG, JSON.stringify({mode:'inject'}));
   initMode = 'normal';
   nativePromptCurrent = true;
+  workStatePayload = "Nothing open for /work/project. Pass includeClosed to see closed items.";
   await emit('session_start');
+  assert.equal(activeTools.includes('work_state_read'), false, 'work_state stays inactive when Nothing open');
+  workStatePayload = '- [ ] Finish cleanup';
+  await emit('session_start');
+  assert.equal(activeTools.includes('work_state_read'), true, 'work_state_read activates when checkout has state');
+  assert.equal(activeTools.includes('work_state_write'), true, 'work_state_write activates when checkout has state');
+  workStatePayload = '';
+  await emit('session_start');
+  assert.equal(activeTools.includes('work_state_read'), false, 'work_state deactivates when checkout has no state');
   const searchCount = () => calls.filter(call => call.route === '/api/search').length;
   const recalled = await ask('Find past parser decisions', 'recall-first');
   const afterFirst = searchCount();
@@ -349,6 +400,7 @@ try {
   if (oldToken === undefined) delete process.env.HINDSIGHT_API_TOKEN;
   else process.env.HINDSIGHT_API_TOKEN = oldToken;
   rmSync(recallDirectory,{recursive:true,force:true});
+  rmSync(initialRecallDir,{recursive:true,force:true});
 }
 
 console.log("Pi extension runtime lifecycle tests passed.");
