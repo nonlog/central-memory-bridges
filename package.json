@@ -34,5 +34,10 @@
   },
   "engines": {
     "node": ">=22.19.0"
+  },
+  "omp": {
+    "extensions": [
+      "./omp-extension/index.ts"
+    ]
   }
 }
