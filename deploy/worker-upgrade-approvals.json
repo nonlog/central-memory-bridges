@@ -3,13 +3,6 @@
   "repository": "nonlog/central-memory-bridges",
   "releases": [
     {
-      "version": "16.0.1",
-      "integrity": "sha512-PhkyWXr0huGI4z47/FpiZmWZy+9skWO/hRjx+Aa8XD385njg/DFO7SL5PFjm79VaFXDGQ/8Mol2N+yUlyINEPw==",
-      "contractDigest": "250cb38a29227732593e9e5affa3cb897b45b465744a533015023b29e759e9e8",
-      "workflow": "claude-mem-auto-approve.yml",
-      "runId": 44683652187
-    },
-    {
       "version": "16.0.4",
       "integrity": "sha512-EHaboU08A4/UiNCUif3MsvvW4BSiZNNUblLRHsIwFqO37vRPKEfcuLTnPoIb+upAzUzEEMcEmagRNzkUxcAGsg==",
       "contractDigest": "250cb38a29227732593e9e5affa3cb897b45b465744a533015023b29e759e9e8",
@@ -57,6 +50,13 @@
       "contractDigest": "8b768ac87a24b06c8b7b29a3a6841a71f429de773f676362622a8c23380c2e00",
       "workflow": "claude-mem-auto-approve.yml",
       "runId": 47279843289
+    },
+    {
+      "version": "17.20.8",
+      "integrity": "sha512-H/2lvtH1Ya46/VDVty4r2tkNWXmvOW3FCLuTqquI019Pl4UQQbTgdwm3Gq8ICLV9t+OeaGxlflSxDFipA+mRFA==",
+      "contractDigest": "9ef040325cbe12fee924a7bce067e36a9c6528589f1e6a8ecc620ffe55324a33",
+      "workflow": "claude-mem-auto-approve.yml",
+      "runId": 52213680480
     }
   ]
 }
