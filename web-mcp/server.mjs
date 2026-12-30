@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { canonicalProjectName } from '../shared/project-name.mjs';
+import { extractRulesFromOverview, formatMyRulesMarkdown, selectActiveMyRules } from '../shared/my-rules.mjs';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { createMcpExpressApp } from '@modelcontextprotocol/sdk/server/express.js';
@@ -24,6 +25,7 @@ const LEGACY_RESOURCE_URLS = new Set(
     .filter(Boolean),
 );
 const OAUTH_SECRET = process.env.OAUTH_SECRET || '';
+const WORKER_INGEST_TOKEN = (process.env.CLAUDE_MEM_WORKER_INGEST_TOKEN || '').trim();
 const ACCESS_TTL = 60 * 60;
 const REFRESH_TTL = 60 * 60 * 24 * 30;
 const DEFAULT_SCOPES = ['memory:read', 'memory:write', 'offline_access'];
@@ -121,6 +123,28 @@ function stripUnsupportedWorkStateContext(value) {
   const nextSection = tail.search(/\n\n(?=# (?:\[|claude-mem status))/);
   if (nextSection < 0) return '';
   return tail.slice(nextSection + 2).trimStart();
+}
+async function fetchMyRules({ project = '', projects = [] } = {}) {
+  try {
+    const raw = await worker('/api/work-view/overview', {}, 6000);
+    const allRules = extractRulesFromOverview(raw);
+    const rules = selectActiveMyRules(allRules, { project, projects });
+    const markdown = formatMyRulesMarkdown(allRules, { project, projects });
+    return { rules, markdown };
+  } catch {
+    return { rules: [], markdown: '' };
+  }
+}
+function matchesIngestToken(candidate) {
+  if (!WORKER_INGEST_TOKEN || !candidate) return false;
+  const a = crypto.createHash('sha256').update(String(candidate), 'utf8').digest();
+  const b = crypto.createHash('sha256').update(WORKER_INGEST_TOKEN, 'utf8').digest();
+  return crypto.timingSafeEqual(a, b);
+}
+function requireRulesAuth(req, res, next) {
+  const match = String(req.get('authorization') || '').match(/^Bearer\s+(.+)$/i);
+  if (match && matchesIngestToken(match[1].trim())) return next();
+  return requireBearer(req, res, next);
 }
 async function worker(path, options = {}, timeoutMs = 45000) {
   const response = await fetch(`${WORKER}${path}`, {
@@ -379,14 +403,39 @@ function makeServer(scopes = [], platform = 'chatgpt') {
 
   server.registerTool('memory_context', {
     title: 'Recall current client context',
-    description: 'Retrieve central memory context for the currently connected client. Call near the start of substantive turns when prior context matters.',
+    description: 'Retrieve central memory context and active approved My Rules for the currently connected client. Call near the start of substantive turns when prior context matters.',
     inputSchema: { projects: z.array(z.string().min(1).max(96)).min(1).max(8).optional() },
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   }, async ({ projects }) => {
     const selected = (projects?.length ? projects : defaultContextProjects).map((p) => safeProject(p));
     const q = new URLSearchParams({ projects: selected.join(',') });
-    const raw = await worker(`/api/context/inject?${q.toString()}`, {}, 10000);
-    return { content: [{ type: 'text', text: stripUnsupportedWorkStateContext(extractWorkerText(raw)).slice(0, 16000) }] };
+    const [raw, myRules] = await Promise.all([
+      worker(`/api/context/inject?${q.toString()}`, {}, 10000),
+      fetchMyRules({ projects: selected }),
+    ]);
+    const contextText = stripUnsupportedWorkStateContext(extractWorkerText(raw)).trim();
+    const combined = [myRules.markdown, contextText].filter(Boolean).join('\n\n').slice(0, 16000);
+    return { content: [{ type: 'text', text: combined }] };
+  });
+
+  server.registerTool('memory_rules', {
+    title: 'Read active My Rules',
+    description: 'Read active owner-set or approved My Rules from central claude-mem, optionally scoped to a project or list of projects.',
+    inputSchema: {
+      project: z.string().min(1).max(96).optional(),
+      projects: z.array(z.string().min(1).max(96)).min(1).max(8).optional(),
+      format: z.enum(['markdown', 'json']).optional(),
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  }, async ({ project, projects, format = 'markdown' }) => {
+    const normalizedProjects = Array.isArray(projects) ? projects.map((p) => safeProject(p)) : [];
+    const normalizedProject = project ? safeProject(project) : '';
+    const { rules, markdown } = await fetchMyRules({ project: normalizedProject, projects: normalizedProjects });
+    if (format === 'json') {
+      const payload = { ok: true, count: rules.length, rules };
+      return { content: [{ type: 'text', text: JSON.stringify(payload) }], structuredContent: payload };
+    }
+    return { content: [{ type: 'text', text: markdown || 'No active approved My Rules configured.' }] };
   });
 
   server.registerTool('memory_capture', {
@@ -582,6 +631,16 @@ app.get('/health', async (_req, res) => {
   } catch (error) {
     res.status(503).json({ status: 'degraded', error: error.message });
   }
+});
+
+app.get('/api/my-rules', requireRulesAuth, async (req, res) => {
+  const project = typeof req.query.project === 'string' && req.query.project.trim() ? safeProject(req.query.project) : '';
+  const projects = typeof req.query.projects === 'string'
+    ? req.query.projects.split(',').map((item) => item.trim()).filter(Boolean).map((p) => safeProject(p))
+    : [];
+  const { rules, markdown } = await fetchMyRules({ project, projects });
+  res.set('Cache-Control', 'private, no-store');
+  res.json({ ok: true, count: rules.length, rules, markdown });
 });
 
 app.get('/observation/:id', requireBearer, async (req, res) => {

@@ -11,6 +11,7 @@ import { Type } from "typebox";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { isTrivialRecallPrompt, modeFor, projectFor, readConfig, unifiedRecall } from "../recall-bridge/core.mjs";
 import { canonicalProjectName, projectNameForCwd } from "../shared/project-name.mjs";
+import { extractRulesFromOverview, formatMyRulesMarkdown } from "../shared/my-rules.mjs";
 import { recordRecallDiagnostic } from "../recall-bridge/telemetry.mjs";
 import { workerSearchMajor, planMemorySearch, planDumbSearch, formatWorkerSearchResult, compactSmartSearchIndex } from "../shared/worker-search-compat.mjs";
 
@@ -32,6 +33,30 @@ function resolveDefaultWorkerUrl(): string {
 }
 
 const WORKER = resolveDefaultWorkerUrl().replace(/\/$/, "");
+
+function resolveWorkerIngestToken(): string {
+  const envToken = (process.env.CLAUDE_MEM_WORKER_INGEST_TOKEN || "").trim();
+  if (envToken) return envToken;
+  try {
+    const raw = JSON.parse(readFileSync(path.join(homedir(), ".claude-mem", "settings.json"), "utf8"));
+    return String(raw?.CLAUDE_MEM_WORKER_INGEST_TOKEN || "").trim();
+  } catch {
+    return "";
+  }
+}
+
+function isLoopbackWorkerUrl(url: string): boolean {
+  try {
+    const host = new URL(url).hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    return host === "localhost" || host === "127.0.0.1" || host === "::1";
+  } catch {
+    return false;
+  }
+}
+
+const WORKER_INGEST_TOKEN = resolveWorkerIngestToken();
+const MY_RULES_TIMEOUT_MS = clampInt(process.env.CLAUDE_MEM_MY_RULES_TIMEOUT_MS, 5_000, 1_500, 15_000);
+const MY_RULES_MAX_CHARS = clampInt(process.env.CLAUDE_MEM_MY_RULES_MAX_CHARS, 4_000, 500, 16_000);
 
 const BASE_PROJECT = "pi";
 const PLATFORM_SOURCE = "pi";
@@ -346,30 +371,66 @@ export default function centralClaudeMem(pi: ExtensionAPI) {
     } catch {}
   };
 
+  const loadMyRules = async (project: string): Promise<string> => {
+    try {
+      if (isLoopbackWorkerUrl(WORKER)) {
+        const raw = await request("/api/work-view/overview", {}, MY_RULES_TIMEOUT_MS);
+        return formatMyRulesMarkdown(extractRulesFromOverview(raw), { project, maxChars: MY_RULES_MAX_CHARS });
+      }
+      if (!WORKER_INGEST_TOKEN) return "";
+      const q = new URLSearchParams({ project });
+      const raw = await request(
+        "/api/my-rules?" + q.toString(),
+        { headers: { Authorization: `Bearer ${WORKER_INGEST_TOKEN}` } },
+        MY_RULES_TIMEOUT_MS,
+      );
+      if (typeof raw?.markdown === "string") return raw.markdown.trim().slice(0, MY_RULES_MAX_CHARS);
+      return formatMyRulesMarkdown(extractRulesFromOverview(raw), { project, maxChars: MY_RULES_MAX_CHARS });
+    } catch {
+      return "";
+    }
+  };
+
   const loadSessionContext = async (session: SessionState) => {
     session.memory = "";
     let hasWorkState = false;
+    const rulesPromise = loadMyRules(session.project);
     if (modeFor(readConfig(), "pi") === "inject") {
       // Do not inject Claude-mem's historical session context twice. Retain
-      // its separately managed Work State guidance and *all capture hooks*.
-      try {
-        const q = new URLSearchParams({ cwd: session.cwd });
-        const raw = await request("/api/work-state?" + q.toString(), {}, HTTP_TIMEOUT_MS);
-        const state = nonEmptyWorkState(raw);
-        if (state) {
-          hasWorkState = true;
-          session.memory = (WORK_STATE_GUIDANCE + "\n" + state).slice(0, MAX_CONTEXT_CHARS);
-        }
-      } catch {}
+      // its separately managed Work State guidance, My Rules, and *all capture hooks*.
+      const blocks: string[] = [];
+      const [rulesText, stateText] = await Promise.all([
+        rulesPromise,
+        (async () => {
+          try {
+            const q = new URLSearchParams({ cwd: session.cwd });
+            const raw = await request("/api/work-state?" + q.toString(), {}, HTTP_TIMEOUT_MS);
+            return nonEmptyWorkState(raw);
+          } catch {
+            return "";
+          }
+        })(),
+      ]);
+      if (rulesText) blocks.push(rulesText);
+      if (stateText) {
+        hasWorkState = true;
+        blocks.push(WORK_STATE_GUIDANCE + "\n" + stateText);
+      }
+      session.memory = blocks.join("\n\n").slice(0, MAX_CONTEXT_CHARS);
       if (current === session) syncWorkStateTools(hasWorkState);
       return;
     }
     try {
       const projects = BASE_PROJECT + "," + session.project;
       const query = new URLSearchParams({ projects });
-      const raw = await request("/api/context/inject?" + query.toString(), {}, SESSION_CONTEXT_TIMEOUT_MS);
+      const [raw, rulesText] = await Promise.all([
+        request("/api/context/inject?" + query.toString(), {}, SESSION_CONTEXT_TIMEOUT_MS),
+        rulesPromise,
+      ]);
       const stripped = stripWorkStateContext(extractWorkerText(raw));
       const blocks: string[] = [];
+
+      if (rulesText) blocks.push(rulesText);
 
       if (stripped.hadWorkState) {
         try {
@@ -386,7 +447,8 @@ export default function centralClaudeMem(pi: ExtensionAPI) {
       if (stripped.text.trim()) blocks.push(stripped.text.trim());
       session.memory = blocks.join("\n\n").slice(0, MAX_CONTEXT_CHARS);
     } catch {
-      session.memory = "";
+      const rulesText = await rulesPromise.catch(() => "");
+      session.memory = rulesText.slice(0, MAX_CONTEXT_CHARS);
     }
     if (current === session) syncWorkStateTools(hasWorkState);
   };
@@ -1138,6 +1200,25 @@ export default function centralClaudeMem(pi: ExtensionAPI) {
       } catch (error: any) {
         return toolResult("Central memory write failed: " + error.message, { error: true });
       }
+    },
+  });
+
+  pi.registerTool({
+    name: "my_rules",
+    label: "Central My Rules",
+    description: "Read active owner-set or approved My Rules from central claude-mem for the current project.",
+    promptSnippet: "Read active My Rules from central memory",
+    exposure: SECONDARY_EXPOSURE,
+    namespace: CENTRAL_MEMORY_NAMESPACE,
+    annotations: READ_ONLY_ANNOTATIONS,
+    parameters: Type.Object({
+      project: Type.Optional(Type.String({ maxLength: 96 })),
+    }),
+    async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+      const cwd = String(ctx?.cwd || current?.cwd || process.cwd());
+      const project = safeProject(String(params.project || current?.project || projectForCwd(cwd)));
+      const text = await loadMyRules(project);
+      return toolResult(text || "No active approved My Rules configured.", { project, hasRules: Boolean(text) });
     },
   });
 }
